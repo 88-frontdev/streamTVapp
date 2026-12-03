@@ -16,8 +16,32 @@ let auth = null;
 let linkRows = window.DEFAULT_LINKS.map((link, index) => ({
     id: `default-${index}`,
     ...link,
+    category: 'Default',
     status: 'default'
 }));
+
+const NO_CATEGORY = 'No category';
+const CHANNEL_CATEGORIES = [
+    'Albanian',
+    'Economy',
+    'Documentary',
+    'Entertainment',
+    'Kids',
+    'Lifestyle',
+    'Movies',
+    'Music',
+    'News',
+    'Sports',
+    'Technology',
+    'Travel',
+    'U.S. News',
+    'Weather',
+    'World News'
+];
+const compareText = (first, second) => first.localeCompare(second, undefined, {
+    numeric: true,
+    sensitivity: 'base'
+});
 
 if (firebaseConfig?.apiKey &&
     firebaseConfig.projectId &&
@@ -38,10 +62,16 @@ if (firebaseConfig?.apiKey &&
                 return;
             }
             if (!linksByUrl.has(data.link)) {
+                const savedCategory = typeof data.category === 'string' ? data.category.trim() : '';
                 linksByUrl.set(data.link, {
                     id: linkDocument.id,
                     channel: data.channel,
                     link: data.link,
+                    category: data.status === 'default'
+                        ? 'Default'
+                        : savedCategory && savedCategory.toLocaleLowerCase() !== 'unknown'
+                            ? savedCategory
+                            : NO_CATEGORY,
                     status: data.status
                 });
             }
@@ -228,11 +258,33 @@ function createCard(card, index) {
 
     function renderUrlOptions(filter = '') {
         const normalizedFilter = filter.toLocaleLowerCase();
-        const links = getUrlLibrary().filter(item =>
-            `${item.channel} ${item.link}`.toLocaleLowerCase().includes(normalizedFilter)
-        );
+        const links = getUrlLibrary()
+            .filter(item =>
+                `${item.channel} ${item.link} ${item.category}`
+                    .toLocaleLowerCase()
+                    .includes(normalizedFilter)
+            )
+            .sort((first, second) =>
+                compareText(first.category, second.category) ||
+                compareText(first.channel, second.channel)
+            );
         urlOptions.replaceChildren();
+        let currentCategory = null;
+        let currentGroup = null;
         links.forEach(item => {
+            if (item.category !== currentCategory) {
+                currentCategory = item.category;
+                currentGroup = document.createElement('div');
+                currentGroup.className = 'url-option-group';
+                currentGroup.setAttribute('role', 'group');
+                currentGroup.setAttribute('aria-label', currentCategory);
+                const heading = document.createElement('div');
+                heading.className = 'url-option-category';
+                heading.textContent = `${currentCategory}:`;
+                currentGroup.append(heading);
+                urlOptions.append(currentGroup);
+            }
+
             const option = document.createElement('button');
             option.type = 'button';
             option.className = 'url-option';
@@ -267,7 +319,7 @@ function createCard(card, index) {
                     input.focus();
                 }
             });
-            urlOptions.append(option);
+            currentGroup.append(option);
         });
         urlOptions.hidden = !urlOptionsOpen || links.length === 0;
         input.setAttribute('aria-expanded', String(!urlOptions.hidden));
@@ -435,6 +487,13 @@ function promptForAdminAccess({ channelName = null } = {}) {
         channelInput.maxLength = 100;
         channelInput.placeholder = 'Enter a channel name';
 
+        const categoryLabel = document.createElement('label');
+        categoryLabel.htmlFor = 'admin-channel-category-select';
+        categoryLabel.textContent = 'Category:';
+
+        const categorySelect = document.createElement('select');
+        categorySelect.id = 'admin-channel-category-select';
+
         const passwordLabel = document.createElement('label');
         passwordLabel.htmlFor = 'admin-password-input';
 
@@ -456,18 +515,32 @@ function promptForAdminAccess({ channelName = null } = {}) {
         submitButton.type = 'submit';
 
         buttons.append(cancelButton, submitButton);
-        form.append(title, channelLabel, channelInput, passwordLabel, passwordInput, buttons);
+        form.append(
+            title,
+            channelLabel,
+            channelInput,
+            categoryLabel,
+            categorySelect,
+            passwordLabel,
+            passwordInput,
+            buttons
+        );
         adminPasswordDialog.append(form);
         document.body.append(adminPasswordDialog);
         adminPasswordDialog.addEventListener('close', () => {
             const password = passwordInput.value;
             const enteredChannelName = channelInput.value.trim();
+            const enteredCategoryName = categorySelect.value;
             passwordInput.value = '';
             channelInput.value = '';
             resolveAdminAccess?.(
                 adminPasswordDialog.returnValue === 'submit' && password.trim() &&
                     (!channelInput.required || enteredChannelName)
-                    ? { password, channelName: enteredChannelName }
+                    ? {
+                        password,
+                        channelName: enteredChannelName,
+                        categoryName: enteredCategoryName
+                    }
                     : null
             );
             resolveAdminAccess = null;
@@ -476,6 +549,8 @@ function promptForAdminAccess({ channelName = null } = {}) {
 
     return new Promise(resolve => {
         const channelInput = adminPasswordDialog.querySelector('#admin-channel-name-input');
+        const categoryLabel = adminPasswordDialog.querySelector('label[for="admin-channel-category-select"]');
+        const categorySelect = adminPasswordDialog.querySelector('#admin-channel-category-select');
         const passwordInput = adminPasswordDialog.querySelector('#admin-password-input');
         const title = adminPasswordDialog.querySelector('#admin-dialog-title');
         const channelLabel = adminPasswordDialog.querySelector('label[for="admin-channel-name-input"]');
@@ -488,6 +563,21 @@ function promptForAdminAccess({ channelName = null } = {}) {
         channelInput.hidden = !includeChannelName;
         channelInput.required = includeChannelName;
         channelInput.value = includeChannelName ? channelName : '';
+        categoryLabel.hidden = !includeChannelName;
+        categorySelect.hidden = !includeChannelName;
+        categorySelect.required = includeChannelName;
+        categorySelect.replaceChildren();
+        const noCategoryOption = document.createElement('option');
+        noCategoryOption.value = NO_CATEGORY;
+        noCategoryOption.textContent = NO_CATEGORY;
+        noCategoryOption.selected = true;
+        categorySelect.append(noCategoryOption);
+        [...CHANNEL_CATEGORIES].sort(compareText).forEach(category => {
+            const option = document.createElement('option');
+            option.value = category;
+            option.textContent = category;
+            categorySelect.append(option);
+        });
         passwordLabel.textContent = includeChannelName
             ? 'Enter admin password to add this channel:'
             : 'Enter admin password to proceed:';
@@ -545,13 +635,15 @@ async function addUrlToLibrary(controller) {
             throw new Error('Enter a link that starts with http:// or https://.');
         }
         const channel = credentials.channelName;
+        const category = credentials.categoryName || NO_CATEGORY;
         await authenticateWrite();
         const linkDocument = await addDoc(collection(db, 'links'), {
             channel,
             link: value,
+            category,
             status: 'manual'
         });
-        linkRows.push({ id: linkDocument.id, channel, link: value, status: 'manual' });
+        linkRows.push({ id: linkDocument.id, channel, link: value, category, status: 'manual' });
         controller.selectedUrl = value;
         controller.selectedChannel = channel;
         refreshUrlLibrary();

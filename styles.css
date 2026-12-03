@@ -290,7 +290,8 @@ body {
     font-size: 14px;
 }
 
-.password-dialog-form input {
+.password-dialog-form input,
+.password-dialog-form select {
     box-sizing: border-box;
     width: 100%;
     padding: 9px;
@@ -336,6 +337,18 @@ body {
 
 .url-options[hidden] {
     display: none;
+}
+
+.url-option-category {
+    padding: 7px 8px 4px;
+    border-top: 1px solid #444;
+    color: #aab8c5;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+.url-option-group:first-child .url-option-category {
+    border-top: 0;
 }
 
 .url-bar .url-option {
