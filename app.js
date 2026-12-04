@@ -771,9 +771,11 @@ presetSelect.addEventListener('change', () => {
 });
 
 // ----- Start -----
-window.addEventListener('load', () => {
+if (document.readyState === 'complete') {
     loadSequentially();
-}, { passive: true });
+} else {
+    window.addEventListener('load', loadSequentially, { once: true, passive: true });
+}
 
 // ----- Resize throttling -----
 let resizeTimer;
