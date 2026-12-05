@@ -3,11 +3,11 @@ window.DEFAULT_LINKS = [
     { channel: 'Top Media', link: 'https://www.twitch.tv/topmedia_topnews' },
     { channel: 'A2 News', link: 'https://a2news.com/live.php' },
     { channel: 'Syri TV', link: 'https://stream.syritv.al/live/syritv/playlist.m3u8' },
-    { channel: 'CBS News New York', link: 'https://www.cbsnews.com/cbslocal/video/live-newyork/' },
+    { channel: 'Xumo News', link: 'https://d1bl6tskrpq9ze.cloudfront.net/hls/master.m3u8?ads.xumo_channelId=99984003' },
     { channel: 'Fox News Now', link: 'https://fox-foxnewsnow-vizio.amagi.tv/playlist.m3u8' },
     { channel: 'Euronews', link: 'https://cdn-euronews.akamaized.net/live/eds/euronews-en/25080/euronews-en.m3u8' },
     { channel: 'ABC News', link: 'https://abcnews.com/video/embed?id=abc_live11' },
-    { channel: 'Xumo News', link: 'https://d1bl6tskrpq9ze.cloudfront.net/hls/master.m3u8?ads.xumo_channelId=99984003' },
+    { channel: 'CBS News New York', link: 'https://www.cbsnews.com/cbslocal/video/live-newyork/' },
     { channel: 'Bloomberg', link: 'https://bloomberg.com/media-manifest/streams/us.m3u8' },
     { channel: 'Cheddar', link: 'https://hls.livecdn.io/cheddar.com/cheddar/playlist.m3u8' },
     { channel: 'BBC News', link: 'https://vs-hls-push-ww-live.akamaized.net/x=4/i=urn:bbc:pips:service:bbc_news_channel_hd/pc_hd_abr_v2.m3u8' }
