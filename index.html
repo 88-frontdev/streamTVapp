@@ -42,9 +42,25 @@
                 <p class="news-summary" hidden></p>
             </div>
         </section>
+        <button id="news-panel-toggle" class="news-panel-toggle" type="button"
+            aria-controls="news-panel" aria-expanded="false">
+            Show posts
+        </button>
     </div>
 
     <div class="grid"></div>
+
+    <aside id="news-panel" class="news-panel" aria-label="Live news posts" hidden>
+        <div class="news-panel-header">
+            <div>
+                <h2>Latest live posts</h2>
+                <p id="news-panel-status" class="news-panel-status">Loading news posts…</p>
+            </div>
+            <button id="news-panel-close" class="news-panel-close" type="button"
+                aria-label="Hide live news posts">Close</button>
+        </div>
+        <div id="news-post-list" class="news-post-list"></div>
+    </aside>
 
     <script src="default-urls.js"></script>
     <script src="firebase-config.js"></script>

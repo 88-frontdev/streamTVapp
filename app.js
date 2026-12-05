@@ -91,7 +91,7 @@ const RSS_EMPTY_FEED_RETENTION = 60 * 60 * 1000;
 const NEWS_STORY_INTERVAL = 6 * 1000;
 const NEWS_REFRESH_SUMMARY_INTERVAL = 2 * 1000;
 const RSS_SNAPSHOT_RETRY_INTERVAL = 60 * 1000;
-const RSS_SNAPSHOT_POLL_INTERVAL = 5 * 60 * 1000;
+const RSS_SNAPSHOT_POLL_INTERVAL = 60 * 1000;
 const RSS_SNAPSHOT_FOCUS_REFRESH_INTERVAL = 60 * 1000;
 const PRESET_STORAGE_PREFIX = 'tv-preset-';
 const ACTIVE_PRESET_STORAGE_KEY = 'tv-active-preset';
@@ -728,6 +728,11 @@ async function deleteUrlFromLibrary(controller) {
 
 // ----- Initialize cards -----
 const grid = document.querySelector('.grid');
+const newsPanel = document.querySelector('#news-panel');
+const newsPanelToggle = document.querySelector('#news-panel-toggle');
+const newsPanelClose = document.querySelector('#news-panel-close');
+const newsPanelStatus = document.querySelector('#news-panel-status');
+const newsPostList = document.querySelector('#news-post-list');
 const controllers = [];
 for (let i = 0; i < channelCount; i++) {
     const card = document.createElement('div');
@@ -740,6 +745,21 @@ refreshUrlLibrary();
 
 const cards = grid.querySelectorAll('.tv');
 
+function setNewsPanelOpen(isOpen) {
+    newsPanel.hidden = !isOpen;
+    document.body.classList.toggle('news-panel-open', isOpen);
+    newsPanelToggle.setAttribute('aria-expanded', String(isOpen));
+    newsPanelToggle.textContent = isOpen ? 'Hide posts' : 'Show posts';
+}
+
+newsPanelToggle.addEventListener('click', () => {
+    setNewsPanelOpen(newsPanel.hidden);
+});
+newsPanelClose.addEventListener('click', () => {
+    setNewsPanelOpen(false);
+    newsPanelToggle.focus();
+});
+
 function updateGridLayout() {
     const visibleChannelCount = Math.max(6, window.DEFAULT_PRESETS[activePresetIndex].length);
     grid.dataset.channelCount = String(visibleChannelCount);
@@ -749,6 +769,11 @@ function updateGridLayout() {
 }
 
 updateGridLayout();
+
+const gridResizeObserver = new ResizeObserver(entries => {
+    entries.forEach(({ target }) => updateScale(target));
+});
+cards.forEach(card => gridResizeObserver.observe(card));
 
 function saveCurrentPreset() {
     controllers.forEach((controller, index) => {
@@ -820,6 +845,7 @@ const newsSnapshotUpdated = document.querySelector('.news-snapshot-updated');
 const feedStories = new Map();
 const emptyFeedSince = new Map();
 let newsStories = [];
+let newsSnapshotUpdatedAt = 0;
 let currentStoryIndex = -1;
 let currentStory = null;
 let newsStoryTimer;
@@ -847,6 +873,7 @@ function updateSnapshotUpdatedTime(snapshot) {
     if (!Number.isFinite(generatedAt)) return;
 
     const generatedDate = new Date(generatedAt);
+    newsSnapshotUpdatedAt = generatedAt;
     newsSnapshotUpdated.dateTime = generatedDate.toISOString();
     newsSnapshotUpdated.textContent = `Snapshot ${formatLocalDateTime(generatedDate)}`;
     newsSnapshotUpdated.setAttribute('aria-label', `RSS snapshot ${formatLocalDateTime(generatedDate)}`);
@@ -955,6 +982,66 @@ function rebuildNewsStories() {
     });
 }
 
+function renderNewsPanel() {
+    const sortedStories = [...newsStories].sort((first, second) =>
+        second.published - first.published
+    );
+    const fragment = document.createDocumentFragment();
+    const scrollTop = newsPostList.scrollTop;
+
+    sortedStories.forEach(story => {
+        const article = document.createElement('article');
+        article.className = 'news-post';
+
+        const meta = document.createElement('div');
+        meta.className = 'news-post-meta';
+        const source = document.createElement('span');
+        source.className = 'news-post-source';
+        source.textContent = `${story.category} · ${story.source}`;
+        meta.append(source);
+
+        if (story.published > 0) {
+            const posted = document.createElement('time');
+            posted.className = 'news-post-time';
+            posted.dateTime = new Date(story.published).toISOString();
+            posted.textContent = `Posted ${formatLocalDateTime(story.published)}`;
+            meta.append(posted);
+        }
+
+        const headline = document.createElement('a');
+        headline.className = 'news-post-headline';
+        headline.href = story.link;
+        headline.target = '_blank';
+        headline.rel = 'noopener noreferrer';
+        headline.textContent = story.title;
+        article.append(meta, headline);
+
+        if (story.summary) {
+            const summary = document.createElement('p');
+            summary.className = 'news-post-summary';
+            summary.textContent = story.summary;
+            article.append(summary);
+        }
+
+        fragment.append(article);
+    });
+
+    if (sortedStories.length === 0) {
+        const emptyMessage = document.createElement('p');
+        emptyMessage.className = 'news-panel-empty';
+        emptyMessage.textContent = 'No news posts are available yet.';
+        fragment.append(emptyMessage);
+    }
+
+    newsPostList.replaceChildren(fragment);
+    newsPostList.scrollTop = scrollTop;
+    const updatedText = newsSnapshotUpdatedAt
+        ? ` · Updated ${formatLocalDateTime(newsSnapshotUpdatedAt)}`
+        : '';
+    newsPanelStatus.textContent =
+        `${sortedStories.length} ${sortedStories.length === 1 ? 'post' : 'posts'}${updatedText}`;
+}
+
 function mergeFeedStories(existingStories, fetchedStories) {
     const mergedStories = new Map();
     [...fetchedStories, ...existingStories].forEach(story => {
@@ -1058,6 +1145,7 @@ async function refreshNewsFeeds(showSummary = false) {
             updateFeedStories(feed.url, fetchedStories, refreshedAt);
         });
         rebuildNewsStories();
+        renderNewsPanel();
 
         if (showSummary) {
             const count = newPostUrls.size;
