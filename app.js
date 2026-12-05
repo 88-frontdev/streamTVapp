@@ -220,7 +220,6 @@ function createCard(card, index) {
 
     const input = document.createElement('input');
     input.type = 'text';
-    input.value = getPresetUrl(activePresetIndex, index);
     input.setAttribute('aria-label', `URL for channel ${index + 1}`);
     input.setAttribute('role', 'combobox');
     input.setAttribute('aria-autocomplete', 'list');
@@ -230,6 +229,21 @@ function createCard(card, index) {
     let selectedUrl = '';
     let selectedChannel = '';
     let urlOptionsOpen = false;
+
+    function setInputUrl(url) {
+        const link = getLinkByUrl(url);
+        selectedUrl = link?.link || '';
+        selectedChannel = link?.channel || '';
+        input.value = link?.channel || url;
+    }
+
+    function getCurrentUrl() {
+        const value = input.value.trim();
+        return selectedUrl && selectedChannel === value ? selectedUrl : value;
+    }
+
+    setInputUrl(getPresetUrl(activePresetIndex, index));
+
     const urlOptions = document.createElement('div');
     urlOptions.className = 'url-options';
     urlOptions.id = `url-options-${index}`;
@@ -250,7 +264,7 @@ function createCard(card, index) {
     deleteButton.textContent = 'x';
     deleteButton.setAttribute('aria-label', 'Delete link from shared list');
     deleteButton.title = 'Remove this manual URL from the shared Firestore list and presets';
-    deleteButton.disabled = !getLinkByUrl(input.value.trim());
+    deleteButton.disabled = !getLinkByUrl(getCurrentUrl());
 
     const loadButton = document.createElement('button');
     loadButton.className = 'load-button';
@@ -289,12 +303,19 @@ function createCard(card, index) {
             option.type = 'button';
             option.className = 'url-option';
             option.setAttribute('role', 'option');
-            option.textContent = `${item.channel} — ${item.link}`;
+            const channel = document.createElement('span');
+            channel.className = 'url-option-channel';
+            channel.textContent = item.channel;
+            const separator = document.createElement('span');
+            separator.className = 'url-option-separator';
+            separator.textContent = ' — ';
+            const link = document.createElement('span');
+            link.className = 'url-option-link';
+            link.textContent = item.link;
+            option.append(channel, separator, link);
             option.addEventListener('pointerdown', event => event.preventDefault());
             option.addEventListener('click', () => {
-                input.value = item.link;
-                selectedUrl = item.link;
-                selectedChannel = item.channel;
+                setInputUrl(item.link);
                 deleteButton.disabled = false;
                 urlOptionsOpen = false;
                 urlOptions.hidden = true;
@@ -339,7 +360,7 @@ function createCard(card, index) {
         if (selectedLink) {
             selectedUrl = value;
             selectedChannel = selectedLink.channel;
-        } else if (!value) {
+        } else {
             selectedUrl = '';
             selectedChannel = '';
         }
@@ -415,9 +436,9 @@ function createCard(card, index) {
         requestAnimationFrame(() => updateScale(card));
     }
 
-    loadButton.onclick = () => load(input.value.trim());
+    loadButton.onclick = () => load(getCurrentUrl());
     input.addEventListener('keydown', e => {
-        if (e.key === 'Enter') load(input.value.trim());
+        if (e.key === 'Enter') load(getCurrentUrl());
     });
 
     addButton.onclick = () => { void addUrlToLibrary(controller); };
@@ -435,14 +456,16 @@ function createCard(card, index) {
         get selectedUrl() { return selectedUrl; },
         set selectedUrl(value) { selectedUrl = value; },
         get selectedChannel() { return selectedChannel; },
-        set selectedChannel(value) { selectedChannel = value; }
+        set selectedChannel(value) { selectedChannel = value; },
+        get currentUrl() { return getCurrentUrl(); },
+        set inputUrl(value) { setInputUrl(value); }
     };
     return controller;
 }
 
 function refreshUrlLibrary() {
     controllers.forEach(controller => {
-        controller.deleteButton.disabled = !getLinkByUrl(controller.input.value.trim());
+        controller.deleteButton.disabled = !getLinkByUrl(controller.currentUrl);
         controller.renderUrlOptions(controller.input.value.trim());
     });
 }
@@ -464,6 +487,10 @@ function promptForAdminAccess({ channelName = null } = {}) {
             event.preventDefault();
             if (channelInput.required && !channelInput.value.trim()) {
                 channelInput.focus();
+                return;
+            }
+            if (categorySelect.required && !categorySelect.value) {
+                categorySelect.focus();
                 return;
             }
             if (!passwordInput.value.trim()) {
@@ -535,7 +562,8 @@ function promptForAdminAccess({ channelName = null } = {}) {
             channelInput.value = '';
             resolveAdminAccess?.(
                 adminPasswordDialog.returnValue === 'submit' && password.trim() &&
-                    (!channelInput.required || enteredChannelName)
+                    (!channelInput.required ||
+                        (enteredChannelName && enteredCategoryName))
                     ? {
                         password,
                         channelName: enteredChannelName,
@@ -568,8 +596,9 @@ function promptForAdminAccess({ channelName = null } = {}) {
         categorySelect.required = includeChannelName;
         categorySelect.replaceChildren();
         const noCategoryOption = document.createElement('option');
-        noCategoryOption.value = NO_CATEGORY;
-        noCategoryOption.textContent = NO_CATEGORY;
+        noCategoryOption.value = '';
+        noCategoryOption.textContent = 'Select a category';
+        noCategoryOption.disabled = true;
         noCategoryOption.selected = true;
         categorySelect.append(noCategoryOption);
         [...CHANNEL_CATEGORIES].sort(compareText).forEach(category => {
@@ -618,7 +647,7 @@ function showLinkOperationError(error) {
 }
 
 async function addUrlToLibrary(controller) {
-    const value = controller.input.value.trim();
+    const value = controller.currentUrl;
     if (!value) return;
     const channelName = controller.selectedUrl === value ? controller.selectedChannel : '';
     const credentials = await promptForAdminAccess({ channelName });
@@ -635,7 +664,7 @@ async function addUrlToLibrary(controller) {
             throw new Error('Enter a link that starts with http:// or https://.');
         }
         const channel = credentials.channelName;
-        const category = credentials.categoryName || NO_CATEGORY;
+        const category = credentials.categoryName;
         await authenticateWrite();
         const linkDocument = await addDoc(collection(db, 'links'), {
             channel,
@@ -644,8 +673,7 @@ async function addUrlToLibrary(controller) {
             status: 'manual'
         });
         linkRows.push({ id: linkDocument.id, channel, link: value, category, status: 'manual' });
-        controller.selectedUrl = value;
-        controller.selectedChannel = channel;
+        controller.inputUrl = value;
         refreshUrlLibrary();
     } catch (error) {
         showLinkOperationError(error);
@@ -656,7 +684,7 @@ async function deleteUrlFromLibrary(controller) {
     const credentials = await promptForAdminAccess();
     if (!credentials) return;
 
-    const url = controller.input.value.trim();
+    const url = controller.currentUrl;
     if (!url) return;
 
     try {
@@ -683,8 +711,8 @@ async function deleteUrlFromLibrary(controller) {
         }
 
         controllers.forEach(current => {
-            if (current.input.value.trim() === url) {
-                current.input.value = '';
+            if (current.currentUrl === url) {
+                current.inputUrl = '';
                 current.unload();
             }
             if (current.selectedUrl === url) {
@@ -724,7 +752,7 @@ updateGridLayout();
 
 function saveCurrentPreset() {
     controllers.forEach((controller, index) => {
-        const value = controller.input.value.trim();
+        const value = controller.currentUrl;
         localStorage.setItem(
             `${PRESET_STORAGE_PREFIX}${activePresetIndex}-${index}`,
             value || EMPTY_PRESET_VALUE
@@ -738,7 +766,7 @@ function loadSequentially() {
     loadTimers.forEach(clearTimeout);
     loadTimers = [];
     controllers.forEach((c, i) => {
-        const url = c.input.value.trim();
+        const url = c.currentUrl;
         if (!url) {
             c.unload();
             return;
@@ -761,8 +789,7 @@ presetSelect.addEventListener('change', () => {
     updateGridLayout();
 
     controllers.forEach((controller, index) => {
-        controller.input.value = getPresetUrl(activePresetIndex, index);
-        controller.selectedUrl = '';
+        controller.inputUrl = getPresetUrl(activePresetIndex, index);
         controller.closeUrlOptions();
         controller.unload();
     });

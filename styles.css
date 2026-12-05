@@ -342,7 +342,7 @@ body {
 .url-option-category {
     padding: 7px 8px 4px;
     border-top: 1px solid #444;
-    color: #aab8c5;
+    color: #ffc86a;
     font-size: 12px;
     font-weight: 700;
 }
@@ -357,8 +357,23 @@ body {
     padding: 7px 8px;
     border-radius: 0;
     background: #181818;
+    color: #d7dee7;
     text-align: left;
     overflow-wrap: anywhere;
+}
+
+.url-option-channel {
+    color: #75d6a5;
+    font-weight: 700;
+}
+
+.url-option-link {
+    color: #78bfff;
+    overflow-wrap: anywhere;
+}
+
+.url-option-separator {
+    color: #8995a2;
 }
 
 .url-bar .url-option:hover,
