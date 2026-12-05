@@ -91,8 +91,10 @@ const RSS_EMPTY_FEED_RETENTION = 60 * 60 * 1000;
 const NEWS_STORY_INTERVAL = 6 * 1000;
 const NEWS_REFRESH_SUMMARY_INTERVAL = 2 * 1000;
 const RSS_SNAPSHOT_RETRY_INTERVAL = 60 * 1000;
-const RSS_SNAPSHOT_POLL_INTERVAL = 5 * 60 * 1000;
+const RSS_SNAPSHOT_POLL_INTERVAL = 60 * 1000;
 const RSS_SNAPSHOT_FOCUS_REFRESH_INTERVAL = 60 * 1000;
+const BROWSER_FEED_POLL_INTERVAL = 3 * 60 * 1000;
+const BROWSER_FEED_CACHE_KEY = 'tv-browser-feed-cache-v1';
 const PRESET_STORAGE_PREFIX = 'tv-preset-';
 const ACTIVE_PRESET_STORAGE_KEY = 'tv-active-preset';
 const EMPTY_PRESET_VALUE = '__empty__';
@@ -728,6 +730,11 @@ async function deleteUrlFromLibrary(controller) {
 
 // ----- Initialize cards -----
 const grid = document.querySelector('.grid');
+const newsPanel = document.querySelector('#news-panel');
+const newsPanelToggle = document.querySelector('#news-panel-toggle');
+const newsPanelClose = document.querySelector('#news-panel-close');
+const newsPanelStatus = document.querySelector('#news-panel-status');
+const newsPostList = document.querySelector('#news-post-list');
 const controllers = [];
 for (let i = 0; i < channelCount; i++) {
     const card = document.createElement('div');
@@ -740,6 +747,21 @@ refreshUrlLibrary();
 
 const cards = grid.querySelectorAll('.tv');
 
+function setNewsPanelOpen(isOpen) {
+    newsPanel.hidden = !isOpen;
+    document.body.classList.toggle('news-panel-open', isOpen);
+    newsPanelToggle.setAttribute('aria-expanded', String(isOpen));
+    newsPanelToggle.textContent = isOpen ? 'Hide posts' : 'Show posts';
+}
+
+newsPanelToggle.addEventListener('click', () => {
+    setNewsPanelOpen(newsPanel.hidden);
+});
+newsPanelClose.addEventListener('click', () => {
+    setNewsPanelOpen(false);
+    newsPanelToggle.focus();
+});
+
 function updateGridLayout() {
     const visibleChannelCount = Math.max(6, window.DEFAULT_PRESETS[activePresetIndex].length);
     grid.dataset.channelCount = String(visibleChannelCount);
@@ -749,6 +771,11 @@ function updateGridLayout() {
 }
 
 updateGridLayout();
+
+const gridResizeObserver = new ResizeObserver(entries => {
+    entries.forEach(({ target }) => updateScale(target));
+});
+cards.forEach(card => gridResizeObserver.observe(card));
 
 function saveCurrentPreset() {
     controllers.forEach((controller, index) => {
@@ -819,7 +846,12 @@ const newsPosted = document.querySelector('.news-posted');
 const newsSnapshotUpdated = document.querySelector('.news-snapshot-updated');
 const feedStories = new Map();
 const emptyFeedSince = new Map();
+const browserRssFeeds = window.DEFAULT_RSS_FEEDS.filter(feed => feed.browserFetch === true);
+const browserRssFeedsByUrl = new Map(browserRssFeeds.map(feed => [feed.url, feed]));
+const warnedBrowserFeedUrls = new Set();
 let newsStories = [];
+let newsSnapshotUpdatedAt = 0;
+let browserFeedsUpdatedAt = 0;
 let currentStoryIndex = -1;
 let currentStory = null;
 let newsStoryTimer;
@@ -827,8 +859,10 @@ let newsRefreshInProgress = false;
 let newsRefreshQueued = false;
 let newsRefreshQueuedWithSummary = false;
 let lastSnapshotFetchStartedAt = 0;
+let lastBrowserFeedFetchStartedAt = 0;
+let browserFeedRefreshInProgress = false;
 
-function formatLocalDateTime(timestamp) {
+function formatLocalDateTime(timestamp, includeSeconds = false) {
     const date = new Date(timestamp);
     if (!Number.isFinite(date.getTime())) return '';
     const dateText = new Intl.DateTimeFormat(undefined, {
@@ -837,7 +871,8 @@ function formatLocalDateTime(timestamp) {
     const timeText = new Intl.DateTimeFormat(undefined, {
         hour: '2-digit',
         minute: '2-digit',
-        hourCycle: 'h23'
+        hourCycle: 'h23',
+        ...(includeSeconds ? { second: '2-digit' } : {})
     }).format(date);
     return `${dateText}, ${timeText}`;
 }
@@ -847,6 +882,7 @@ function updateSnapshotUpdatedTime(snapshot) {
     if (!Number.isFinite(generatedAt)) return;
 
     const generatedDate = new Date(generatedAt);
+    newsSnapshotUpdatedAt = generatedAt;
     newsSnapshotUpdated.dateTime = generatedDate.toISOString();
     newsSnapshotUpdated.textContent = `Snapshot ${formatLocalDateTime(generatedDate)}`;
     newsSnapshotUpdated.setAttribute('aria-label', `RSS snapshot ${formatLocalDateTime(generatedDate)}`);
@@ -873,6 +909,195 @@ async function fetchFeedSnapshot() {
         return snapshot;
     } finally {
         clearTimeout(timeout);
+    }
+}
+
+function getXmlChildText(element, names) {
+    const child = [...element.children].find(candidate =>
+        names.includes(candidate.localName.toLocaleLowerCase())
+    );
+    return child?.textContent?.trim() || '';
+}
+
+function cleanBrowserFeedSummary(summary) {
+    if (!summary) return '';
+    const summaryDocument = new DOMParser().parseFromString(summary, 'text/html');
+    const text = summaryDocument.body.textContent.replace(/\s+/g, ' ').trim();
+    return text.length <= 320 ? text : `${text.slice(0, 317).trimEnd()}…`;
+}
+
+async function fetchBrowserFeed(feed) {
+    const abortController = new AbortController();
+    const timeout = setTimeout(() => abortController.abort(), 15 * 1000);
+    try {
+        const response = await fetch(feed.url, {
+            signal: abortController.signal,
+            cache: 'no-store'
+        });
+        if (!response.ok) {
+            throw new Error(`Feed request failed with status ${response.status}.`);
+        }
+
+        const xmlText = await response.text();
+        const fetchedAt = Date.now();
+        const xml = new DOMParser().parseFromString(xmlText, 'application/xml');
+        if (xml.documentElement.localName.toLocaleLowerCase() === 'parsererror' ||
+            xml.getElementsByTagName('parsererror').length > 0) {
+            throw new Error('Feed response is not valid XML.');
+        }
+
+        const entries = [
+            ...xml.getElementsByTagName('item'),
+            ...xml.getElementsByTagName('entry')
+        ];
+        const seenLinks = new Set();
+        return entries.map(entry => {
+            const title = getXmlChildText(entry, ['title']);
+            const linkElement = [...entry.children].find(child =>
+                child.localName.toLocaleLowerCase() === 'link' &&
+                (!child.getAttribute('rel') || child.getAttribute('rel') === 'alternate')
+            );
+            const linkText = linkElement?.getAttribute('href') || linkElement?.textContent?.trim() || '';
+            let link = '';
+            try {
+                const parsedLink = new URL(linkText, feed.url);
+                if (['http:', 'https:'].includes(parsedLink.protocol)) link = parsedLink.href;
+            } catch {
+                return null;
+            }
+            if (!title || !link || seenLinks.has(link)) return null;
+            seenLinks.add(link);
+
+            const publishedText = getXmlChildText(entry, [
+                'pubdate',
+                'published',
+                'updated',
+                'date',
+                'issued',
+                'created'
+            ]);
+            const published = Date.parse(publishedText);
+            const summary = getXmlChildText(entry, [
+                'description',
+                'summary',
+                'content',
+                'encoded'
+            ]);
+            return {
+                title,
+                link,
+                summary: cleanBrowserFeedSummary(summary),
+                published: Number.isFinite(published) ? published : 0,
+                fetchedAt,
+                source: feed.name,
+                category: feed.category
+            };
+        }).filter(Boolean)
+            .sort((first, second) => second.published - first.published)
+            .slice(0, 4);
+    } finally {
+        clearTimeout(timeout);
+    }
+}
+
+function restoreBrowserFeedCache() {
+    let cachedValue;
+    try {
+        cachedValue = localStorage.getItem(BROWSER_FEED_CACHE_KEY);
+    } catch (error) {
+        console.warn('Unable to read the cached browser RSS feeds.', error);
+        return;
+    }
+    if (!cachedValue) return;
+
+    try {
+        const cache = JSON.parse(cachedValue);
+        if (!cache || !Array.isArray(cache.feeds)) {
+            throw new Error('Cached browser RSS data has an invalid format.');
+        }
+        const cachedFetchedAt = Date.parse(cache.fetchedAt || '');
+        if (Number.isFinite(cachedFetchedAt)) browserFeedsUpdatedAt = cachedFetchedAt;
+
+        cache.feeds.forEach(entry => {
+            const feed = browserRssFeedsByUrl.get(entry?.url);
+            if (!feed || !Array.isArray(entry.stories)) return;
+            const stories = entry.stories.filter(story =>
+                story &&
+                typeof story.title === 'string' &&
+                typeof story.link === 'string' &&
+                /^https?:\/\//i.test(story.link)
+            ).map(story => ({
+                title: story.title,
+                link: story.link,
+                summary: typeof story.summary === 'string' ? story.summary : '',
+                published: Number.isFinite(story.published) ? story.published : 0,
+                fetchedAt: Number.isFinite(story.fetchedAt)
+                    ? story.fetchedAt
+                    : Number.isFinite(cachedFetchedAt) ? cachedFetchedAt : 0,
+                source: feed.name,
+                category: feed.category
+            }));
+            updateFeedStories(feed.url, stories, Date.now());
+        });
+
+        rebuildNewsStories();
+        renderNewsPanel();
+        if (!currentStory && newsStories.length > 0) showNextNewsStory();
+    } catch (error) {
+        console.warn('Unable to restore the cached browser RSS feeds.', error);
+    }
+}
+
+function saveBrowserFeedCache() {
+    const cache = {
+        fetchedAt: browserFeedsUpdatedAt
+            ? new Date(browserFeedsUpdatedAt).toISOString()
+            : '',
+        feeds: browserRssFeeds.map(feed => ({
+            url: feed.url,
+            stories: feedStories.get(feed.url) || []
+        }))
+    };
+    try {
+        localStorage.setItem(BROWSER_FEED_CACHE_KEY, JSON.stringify(cache));
+    } catch (error) {
+        console.warn('Unable to save the browser RSS feed cache.', error);
+    }
+}
+
+async function refreshBrowserFeeds() {
+    if (browserFeedRefreshInProgress || browserRssFeeds.length === 0) return;
+
+    browserFeedRefreshInProgress = true;
+    lastBrowserFeedFetchStartedAt = Date.now();
+    let nextFeedIndex = 0;
+    let successfulFeedCount = 0;
+    const workerCount = Math.min(8, browserRssFeeds.length);
+    try {
+        await Promise.all(Array.from({ length: workerCount }, async () => {
+            while (nextFeedIndex < browserRssFeeds.length) {
+                const feed = browserRssFeeds[nextFeedIndex++];
+                try {
+                    const fetchedStories = await fetchBrowserFeed(feed);
+                    updateFeedStories(feed.url, fetchedStories, Date.now());
+                    successfulFeedCount++;
+                    warnedBrowserFeedUrls.delete(feed.url);
+                } catch (error) {
+                    if (!warnedBrowserFeedUrls.has(feed.url)) {
+                        console.warn(`Unable to fetch browser RSS feed "${feed.name}".`, error);
+                        warnedBrowserFeedUrls.add(feed.url);
+                    }
+                }
+            }
+        }));
+
+        if (successfulFeedCount > 0) browserFeedsUpdatedAt = Date.now();
+        rebuildNewsStories();
+        renderNewsPanel();
+        saveBrowserFeedCache();
+        if (!currentStory && newsStories.length > 0) showNextNewsStory();
+    } finally {
+        browserFeedRefreshInProgress = false;
     }
 }
 
@@ -955,12 +1180,88 @@ function rebuildNewsStories() {
     });
 }
 
+function renderNewsPanel() {
+    const sortedStories = [...newsStories].sort((first, second) =>
+        (second.fetchedAt || 0) - (first.fetchedAt || 0)
+    );
+    const fragment = document.createDocumentFragment();
+    const scrollTop = newsPostList.scrollTop;
+
+    sortedStories.forEach(story => {
+        const article = document.createElement('article');
+        article.className = 'news-post';
+
+        const meta = document.createElement('div');
+        meta.className = 'news-post-meta';
+        const source = document.createElement('span');
+        source.className = 'news-post-source';
+        source.textContent = `${story.category} · ${story.source}`;
+        meta.append(source);
+
+        if (story.fetchedAt > 0) {
+            const fetched = document.createElement('time');
+            fetched.className = 'news-post-time';
+            fetched.dateTime = new Date(story.fetchedAt).toISOString();
+            fetched.textContent = `Fetched ${formatLocalDateTime(story.fetchedAt, true)}`;
+            meta.append(fetched);
+        }
+
+        if (story.published > 0) {
+            const published = document.createElement('time');
+            published.className = 'news-post-time';
+            published.dateTime = new Date(story.published).toISOString();
+            published.textContent = `Published ${formatLocalDateTime(story.published)}`;
+            meta.append(published);
+        }
+
+        const headline = document.createElement('a');
+        headline.className = 'news-post-headline';
+        headline.href = story.link;
+        headline.target = '_blank';
+        headline.rel = 'noopener noreferrer';
+        headline.textContent = story.title;
+        article.append(meta, headline);
+
+        if (story.summary) {
+            const summary = document.createElement('p');
+            summary.className = 'news-post-summary';
+            summary.textContent = story.summary;
+            article.append(summary);
+        }
+
+        fragment.append(article);
+    });
+
+    if (sortedStories.length === 0) {
+        const emptyMessage = document.createElement('p');
+        emptyMessage.className = 'news-panel-empty';
+        emptyMessage.textContent = 'No news posts are available yet.';
+        fragment.append(emptyMessage);
+    }
+
+    newsPostList.replaceChildren(fragment);
+    newsPostList.scrollTop = scrollTop;
+    const updatedAt = Math.max(newsSnapshotUpdatedAt, browserFeedsUpdatedAt);
+    const updatedText = updatedAt
+        ? ` · Updated ${formatLocalDateTime(updatedAt)}`
+        : '';
+    newsPanelStatus.textContent =
+        `${sortedStories.length} ${sortedStories.length === 1 ? 'post' : 'posts'}${updatedText}`;
+}
+
 function mergeFeedStories(existingStories, fetchedStories) {
     const mergedStories = new Map();
     [...fetchedStories, ...existingStories].forEach(story => {
-        if (!mergedStories.has(story.link)) mergedStories.set(story.link, story);
+        const existingStory = mergedStories.get(story.link);
+        if (!existingStory || (story.fetchedAt || 0) > (existingStory.fetchedAt || 0)) {
+            mergedStories.set(story.link, story);
+        }
     });
-    return [...mergedStories.values()].slice(0, 4);
+    return [...mergedStories.values()]
+        .sort((first, second) =>
+            (second.fetchedAt || 0) - (first.fetchedAt || 0)
+        )
+        .slice(0, 4);
 }
 
 function updateFeedStories(url, fetchedStories, refreshedAt) {
@@ -1035,6 +1336,8 @@ async function refreshNewsFeeds(showSummary = false) {
                 return;
             }
 
+            const feedFetchedAt = Date.parse(result.fetchedAt || snapshot.generatedAt || '');
+            const fetchedAt = Number.isFinite(feedFetchedAt) ? feedFetchedAt : 0;
             const fetchedStories = result.stories.filter(story =>
                 story &&
                 typeof story.title === 'string' &&
@@ -1045,6 +1348,7 @@ async function refreshNewsFeeds(showSummary = false) {
                 link: story.link,
                 summary: typeof story.summary === 'string' ? story.summary : '',
                 published: Number.isFinite(story.published) ? story.published : 0,
+                fetchedAt,
                 source: feed.name,
                 category: feed.category
             }));
@@ -1058,6 +1362,7 @@ async function refreshNewsFeeds(showSummary = false) {
             updateFeedStories(feed.url, fetchedStories, refreshedAt);
         });
         rebuildNewsStories();
+        renderNewsPanel();
 
         if (showSummary) {
             const count = newPostUrls.size;
@@ -1093,15 +1398,21 @@ async function refreshNewsFeeds(showSummary = false) {
     }
 }
 
+restoreBrowserFeedCache();
 refreshNewsFeeds();
+refreshBrowserFeeds();
 setInterval(() => {
     if (!document.hidden) refreshNewsFeeds();
 }, RSS_SNAPSHOT_POLL_INTERVAL);
+setInterval(refreshBrowserFeeds, BROWSER_FEED_POLL_INTERVAL);
 
 function refreshSnapshotWhenVisible() {
-    if (!document.hidden &&
-        Date.now() - lastSnapshotFetchStartedAt >= RSS_SNAPSHOT_FOCUS_REFRESH_INTERVAL) {
+    if (document.hidden) return;
+    if (Date.now() - lastSnapshotFetchStartedAt >= RSS_SNAPSHOT_FOCUS_REFRESH_INTERVAL) {
         refreshNewsFeeds();
+    }
+    if (Date.now() - lastBrowserFeedFetchStartedAt >= BROWSER_FEED_POLL_INTERVAL) {
+        refreshBrowserFeeds();
     }
 }
 
